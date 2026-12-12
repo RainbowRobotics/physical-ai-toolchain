@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -272,28 +273,57 @@ def run_evaluation(args: argparse.Namespace) -> None:
     # Load policy
     print(f"Loading policy from: {policy_path}")
 
-    # Strip incompatible config fields from older checkpoints
-    config_path = Path(policy_path) / "config.json"
-    if config_path.exists():
-        with open(config_path) as f:
-            cfg = json.load(f)
-        strip_fields = ["use_peft", "pretrained_path", "peft_config"]
-        removed = [k for k in strip_fields if k in cfg]
-        if removed:
-            for k in removed:
-                del cfg[k]
-            with open(config_path, "w") as f:
-                json.dump(cfg, f, indent=2)
-            print(f"  Stripped incompatible config fields: {removed}")
-
     t0 = time.time()
     policy_revision = resolve_hf_revision(
         policy_path, getattr(args, "policy_revision", None), revision_name="--policy-revision"
     )
-    policy = ACTPolicy.from_pretrained(policy_path, revision=policy_revision)
+    try:
+        policy = ACTPolicy.from_pretrained(policy_path, revision=policy_revision)
+    except Exception as exc:
+        # LeRobot is optional in the upstream unit-test environment, as is its
+        # config parser. Only inspect it on a real load error.
+        try:
+            from draccus import ParsingError
+        except ImportError:
+            raise exc from None
 
-    # Load normalization stats from preprocessor files if normalizer buffers are missing
-    _load_normalizer_stats(policy, Path(policy_path))
+        if not isinstance(exc, ParsingError):
+            raise
+        # Legacy LeRobot versions reject certain extra config fields. Filter
+        # those only in a temporary view, never modify the source checkpoint.
+        model_dir = Path(policy_path).resolve()
+        config_path = model_dir / "config.json"
+        if not config_path.is_file():
+            raise
+        with config_path.open() as f:
+            cfg = json.load(f)
+        removed = [key for key in ("use_peft", "pretrained_path", "peft_config") if key in cfg]
+        if not removed:
+            raise
+        for key in removed:
+            del cfg[key]
+        with tempfile.TemporaryDirectory(prefix="lerobot-eval-compat-") as tmp_dir:
+            view = Path(tmp_dir)
+            for artifact in model_dir.iterdir():
+                if artifact.name != "config.json":
+                    (view / artifact.name).symlink_to(artifact)
+            (view / "config.json").write_text(json.dumps(cfg, indent=2))
+            print(f"  Retrying with temporary compatibility config (removed: {removed})")
+            policy = ACTPolicy.from_pretrained(str(view), revision=policy_revision)
+
+    # Current local checkpoints store normalization pipelines separately.
+    # Legacy checkpoints still use model buffers.
+    preprocessor = postprocessor = None
+    if (Path(policy_path) / "policy_preprocessor.json").is_file():
+        from lerobot.policies.factory import make_pre_post_processors
+
+        preprocessor, postprocessor = make_pre_post_processors(
+            policy.config,
+            pretrained_path=policy_path,
+            preprocessor_overrides={"device_processor": {"device": device}},
+        )
+    else:
+        _load_normalizer_stats(policy, Path(policy_path))
 
     policy.to(device)
     print(f"  Loaded in {time.time() - t0:.1f}s ({sum(p.numel() for p in policy.parameters()) / 1e6:.1f}M params)")
@@ -312,11 +342,15 @@ def run_evaluation(args: argparse.Namespace) -> None:
         (k for k in video_keys if k.startswith("observation.images.")),
         video_keys[0] if video_keys else "observation.images.color",
     )
+    # Read every camera requested by the policy independently, including mixed
+    # landscape/portrait native resolutions. Legacy policies default to one camera.
+    image_keys = list(policy.config.image_features) if hasattr(policy, "config") else []
+    image_keys = image_keys or [image_key]
     episode_metadata = load_episode_metadata(args.dataset_dir)
 
     action_dim = features.get("action", {}).get("shape", [0])[0]
     state_dim = features.get("observation.state", {}).get("shape", [0])[0]
-    print(f"  state_dim={state_dim}, action_dim={action_dim}, image_key={image_key}, fps={fps}")
+    print(f"  state_dim={state_dim}, action_dim={action_dim}, image_keys={image_keys}, fps={fps}")
 
     # Determine episodes
     episodes_meta = os.path.join(args.dataset_dir, "meta", "episodes.jsonl")
@@ -327,7 +361,16 @@ def run_evaluation(args: argparse.Namespace) -> None:
             total_episodes = sum(1 for _ in f)
     else:
         total_episodes = info.get("total_episodes", args.episodes)
-    num_episodes = min(args.episodes, total_episodes)
+    episode_indices = getattr(args, "episode_indices", None)
+    explicit_episodes = episode_indices is not None
+    if episode_indices is None:
+        episode_indices = list(range(min(args.episodes, total_episodes)))
+    elif len(episode_indices) != len(set(episode_indices)):
+        raise ValueError("Requested episode indices must be unique")
+    elif any(
+        ep < 0 or (ep not in episode_metadata if episode_metadata else ep >= total_episodes) for ep in episode_indices
+    ):
+        raise ValueError("Requested episode index is not in the dataset")
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -336,7 +379,7 @@ def run_evaluation(args: argparse.Namespace) -> None:
 
     all_metrics = []
 
-    for ep in range(num_episodes):
+    for ep in episode_indices:
         print(f"\n{'=' * 60}")
         print(f"Episode {ep}")
         print(f"{'=' * 60}")
@@ -344,6 +387,8 @@ def run_evaluation(args: argparse.Namespace) -> None:
         episode_meta = episode_metadata.get(ep)
         data_file = find_data_file(args.dataset_dir, ep, info, episode_meta)
         if not data_file:
+            if explicit_episodes:
+                raise ValueError(f"Requested episode {ep} has no data file")
             print(f"  [SKIP] No data file for episode {ep}")
             continue
 
@@ -351,39 +396,62 @@ def run_evaluation(args: argparse.Namespace) -> None:
         if "episode_index" in table.column_names:
             table = table.filter(pc.equal(table["episode_index"], ep))
         if table.num_rows == 0:
+            if explicit_episodes:
+                raise ValueError(f"Requested episode {ep} has no data rows")
             print(f"  [SKIP] No data rows for episode {ep}")
             continue
         data = {col: table[col].to_pylist() for col in table.column_names}
         n_frames = len(data["timestamp"])
 
-        video_file = find_video_file(args.dataset_dir, image_key, ep, info, episode_meta)
-        if not video_file:
-            print(f"  [SKIP] No video for episode {ep} ({image_key})")
+        camera_frames = {}
+        for key in image_keys:
+            video_file = find_video_file(args.dataset_dir, key, ep, info, episode_meta)
+            if not video_file:
+                if explicit_episodes:
+                    raise ValueError(f"Requested episode {ep} has no video for {key}")
+                print(f"  [SKIP] No video for episode {ep} ({key})")
+                break
+            from_timestamp = episode_meta.get(f"videos/{key}/from_timestamp") if episode_meta else None
+            to_timestamp = episode_meta.get(f"videos/{key}/to_timestamp") if episode_meta else None
+            camera_frames[key] = load_video_frames(video_file, from_timestamp, to_timestamp)
+        if len(camera_frames) != len(image_keys):
             continue
+        decoded_frames = {key: len(frames) for key, frames in camera_frames.items()}
+        print(f"  Data frames: {n_frames}; decoded frames: {decoded_frames}")
+        if explicit_episodes and any(count != n_frames for count in decoded_frames.values()):
+            raise ValueError(f"Requested episode {ep} video/data frame counts do not match: {decoded_frames}")
 
-        from_timestamp = episode_meta.get(f"videos/{image_key}/from_timestamp") if episode_meta else None
-        to_timestamp = episode_meta.get(f"videos/{image_key}/to_timestamp") if episode_meta else None
-        frames = load_video_frames(video_file, from_timestamp, to_timestamp)
-
+        num_steps = min(n_frames - 1, *(len(frames) for frames in camera_frames.values()))
+        if num_steps <= 0:
+            if explicit_episodes:
+                raise ValueError(f"Requested episode {ep} has no valid replay steps")
+            print(f"  [SKIP] No valid replay steps for episode {ep}")
+            continue
         policy.reset()
+        for processor in (preprocessor, postprocessor):
+            reset = getattr(processor, "reset", None)
+            if callable(reset):
+                reset()
         actions_predicted = []
         actions_ground_truth = []
         inference_times = []
-
-        num_steps = min(n_frames - 1, len(frames))
         for step in range(num_steps):
             state = np.array(data["observation.state"][step], dtype=np.float32)
             gt_action = np.array(data["action"][step], dtype=np.float32)
-            image = frames[step]
 
             obs = {
                 "observation.state": torch.from_numpy(state).float().unsqueeze(0).to(device),
-                image_key: (torch.from_numpy(image).float().permute(2, 0, 1) / 255.0).unsqueeze(0).to(device),
+                **{
+                    key: (torch.from_numpy(frames[step]).float().permute(2, 0, 1) / 255.0).unsqueeze(0).to(device)
+                    for key, frames in camera_frames.items()
+                },
             }
 
             t_start = time.time()
             with torch.inference_mode():
-                action = policy.select_action(obs)
+                action = policy.select_action(preprocessor(obs) if preprocessor is not None else obs)
+                if postprocessor is not None:
+                    action = postprocessor(action)
             t_inf = time.time() - t_start
             inference_times.append(t_inf)
 
@@ -412,6 +480,8 @@ def run_evaluation(args: argparse.Namespace) -> None:
         ep_metrics = {
             "episode": ep,
             "steps": len(pred),
+            "source_frames": n_frames,
+            "decoded_frames": decoded_frames,
             "mse": mse,
             "mae": mae,
             "avg_inference_ms": avg_inf_ms,
@@ -550,6 +620,7 @@ def main() -> None:
 
     parser.add_argument("--dataset-dir", required=True, help="Path to LeRobot dataset root")
     parser.add_argument("--episodes", type=int, default=5, help="Number of episodes to evaluate (default: 5)")
+    parser.add_argument("--episode-indices", type=int, nargs="+", help="Explicit episode IDs (overrides --episodes)")
     parser.add_argument(
         "--output-dir", default="outputs/local-eval", help="Output directory (default: outputs/local-eval)"
     )
