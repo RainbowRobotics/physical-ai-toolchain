@@ -358,6 +358,40 @@ class TestRunTraining:
         assert rc == 2
         fake_mlflow.set_tag.assert_called_with("training_status", "failed")
 
+    def test_caller_hooks_override_params_tags_and_upload(self, monkeypatch, fake_mlflow, fake_checkpoints, tmp_path):
+        monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
+        monkeypatch.setenv("SYSTEM_METRICS", "false")
+        monkeypatch.setenv("DATASET_REPO_ID", "org/dataset")
+        _FakePopen.lines = []
+        monkeypatch.setattr(_MOD.subprocess, "Popen", _FakePopen)
+        monkeypatch.setattr(_MOD.signal, "signal", lambda *a, **k: None)
+
+        rc = _MOD.run_training(
+            ["lerobot-train"],
+            prepared_parameters={"policy_type": "act"},
+            run_tags={"request.id": "r-1"},
+            checkpoint_upload=False,
+        )
+
+        assert rc == 0
+        fake_mlflow.log_params.assert_called_once_with({"policy_type": "act"})
+        (tags,), _ = fake_mlflow.set_tags.call_args
+        assert tags["request.id"] == "r-1"
+        assert tags["dataset.repo_id"] == "org/dataset"
+        fake_checkpoints.upload_new_checkpoints.assert_not_called()
+
+    def test_default_hooks_keep_derived_params_and_upload(self, monkeypatch, fake_mlflow, fake_checkpoints, tmp_path):
+        monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
+        monkeypatch.setenv("SYSTEM_METRICS", "false")
+        _FakePopen.lines = []
+        monkeypatch.setattr(_MOD.subprocess, "Popen", _FakePopen)
+        monkeypatch.setattr(_MOD.signal, "signal", lambda *a, **k: None)
+
+        assert _MOD.run_training(["lerobot-train"], num_gpus=2) == 0
+
+        fake_mlflow.log_params.assert_called_once_with(_MOD._build_train_params(2))
+        assert fake_checkpoints.upload_new_checkpoints.called
+
     def test_signal_handler_terminates(self, monkeypatch, fake_mlflow, fake_checkpoints, tmp_path):
         monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
         monkeypatch.setenv("SYSTEM_METRICS", "false")
