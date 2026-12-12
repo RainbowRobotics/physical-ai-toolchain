@@ -2,7 +2,7 @@
 title: "T0 — Dev: The Local Training Lifecycle Loop"
 description: Run the full capture, curate, train, validate, and run loop on one laptop and one robot with zero cloud
 author: Microsoft Robotics-AI Team
-ms.date: 2026-10-15
+ms.date: 2026-12-13
 ms.topic: tutorial
 ---
 
@@ -143,16 +143,20 @@ uv run python evaluation/sil/scripts/run-local-lerobot-eval.py \
   --output-dir outputs/local-eval
 ```
 
-| Flag            | Purpose                                                     |
-|-----------------|-------------------------------------------------------------|
-| `--policy-path` | Local checkpoint path (or a HuggingFace repo ID).           |
-| `--dataset-dir` | Path to the local LeRobot dataset root.                     |
-| `--episodes`    | Number of episodes to replay (default 5).                   |
-| `--device`      | `cpu` (default), `cuda`, or `mps`.                          |
-| `--output-dir`  | Where per-episode trajectory plots and metrics are written. |
+| Flag                | Purpose                                                                                                                    |
+|---------------------|----------------------------------------------------------------------------------------------------------------------------|
+| `--policy-path`     | Local checkpoint path (or a HuggingFace repo ID).                                                                          |
+| `--dataset-dir`     | Path to the local LeRobot dataset root.                                                                                    |
+| `--episodes`        | Number of episodes to replay (default 5).                                                                                  |
+| `--episode-indices` | Replay these episode IDs instead of the first `--episodes`; a missing episode, video, or frame-count mismatch is an error. |
+| `--device`          | `cpu` (default), `cuda`, or `mps`.                                                                                         |
+| `--output-dir`      | Where per-episode trajectory plots and metrics are written.                                                                |
 
 The script writes aggregate metrics and per-episode trajectory plots into `--output-dir`, so you can
 attribute a regression rather than guess at it.
+
+The replay feeds every camera listed in the policy's `image_features`, at each camera's native
+resolution, and applies the checkpoint's saved pre- and post-processors when they are present.
 
 > [!NOTE]
 > For **RL** policies the analogous local playback entry point is

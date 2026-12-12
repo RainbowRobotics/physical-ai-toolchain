@@ -394,6 +394,7 @@ dotnet
 downsamples
 downtime
 dpu
+draccus
 drawtext
 dremio
 dshm

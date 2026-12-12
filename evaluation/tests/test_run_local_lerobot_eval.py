@@ -604,12 +604,33 @@ class TestRunEvaluation:
         with pytest.raises(ValueError, match="--policy-revision is required"):
             _mod.run_evaluation(args)
 
-    def test_strips_config_fields(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        _setup_run_evaluation(monkeypatch, tmp_path, n_frames=5)
+    def test_legacy_config_fallback_does_not_mutate_input(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # The upstream evaluation unit suite intentionally stubs LeRobot and
+        # does not install its config parser.
+        class ParsingError(Exception):
+            pass
+
+        draccus = types.ModuleType("draccus")
+        draccus.ParsingError = ParsingError
+        monkeypatch.setitem(sys.modules, "draccus", draccus)
+
+        env = _setup_run_evaluation(monkeypatch, tmp_path, n_frames=5)
         policy_dir = tmp_path / "policy"
         policy_dir.mkdir()
         cfg = {"use_peft": True, "pretrained_path": "x", "peft_config": {}, "keep": 1}
-        (policy_dir / "config.json").write_text(json.dumps(cfg))
+        original = json.dumps(cfg).encode()
+        (policy_dir / "config.json").write_bytes(original)
+
+        def load_policy(path, revision=None):
+            cfg_attempt = json.loads((Path(path) / "config.json").read_text())
+            if "use_peft" in cfg_attempt:
+                raise ParsingError("Unsupported extra config fields")
+            assert cfg_attempt == {"keep": 1}
+            return env["policy"]
+
+        sys.modules["lerobot.policies.act.modeling_act"].ACTPolicy.from_pretrained = load_policy
         args = _make_args(
             dataset_dir=str(tmp_path),
             output_dir=str(tmp_path / "out"),
@@ -617,9 +638,8 @@ class TestRunEvaluation:
             policy_revision=None,
         )
         _mod.run_evaluation(args)
-        new_cfg = json.loads((policy_dir / "config.json").read_text())
-        assert "use_peft" not in new_cfg
-        assert new_cfg["keep"] == 1
+        assert (policy_dir / "config.json").read_bytes() == original
+        assert json.loads((tmp_path / "out" / "eval_results.json").read_text())["policy_path"] == str(policy_dir)
 
     def test_config_without_strip_fields_unchanged(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         _setup_run_evaluation(monkeypatch, tmp_path, n_frames=5)
@@ -782,3 +802,61 @@ class TestMain:
         )
         _mod.main()
         assert called["a"].model_name == "m"
+
+
+class TestMultiCameraReplay:
+    def test_multi_camera_keeps_mixed_native_shapes(self, monkeypatch, tmp_path):
+        env = _setup_run_evaluation(monkeypatch, tmp_path, n_frames=4)
+        info = env["info"]
+        keys = ["observation.images.color", "observation.images.right", "observation.images.left"]
+        info["features"].update({key: {"dtype": "video", "shape": [8, 4, 3]} for key in keys[1:]})
+        (tmp_path / "meta" / "info.json").write_text(json.dumps(info))
+        for key in keys[1:]:
+            path = tmp_path / "videos" / key / "chunk-000" / "episode_000000.mp4"
+            path.parent.mkdir(parents=True)
+            path.touch()
+        env["policy"].config.image_features = dict.fromkeys(keys)
+
+        def decode(path, *_args):
+            shape = (4, 8, 3) if keys[0] in path else (8, 4, 3)
+            return [np.zeros(shape, dtype=np.uint8) for _ in range(4)]
+
+        monkeypatch.setattr(_mod, "load_video_frames", decode)
+        _mod.run_evaluation(_make_args(dataset_dir=str(tmp_path), output_dir=str(tmp_path / "out")))
+        obs = env["policy"].select_action.call_args.args[0]
+        assert [tuple(obs[key].shape) for key in keys] == [(1, 3, 4, 8), (1, 3, 8, 4), (1, 3, 8, 4)]
+
+    def test_uses_explicit_held_out_episode_and_native_processors(self, monkeypatch, tmp_path):
+        fixture = TestSharedFileLayoutIntegration()
+        fixture._write_shared_dataset(tmp_path, [0, 1])
+        policy = fixture._patch_policy(monkeypatch)
+        policy.config.image_features = {"observation.images.cam": None}
+        policy_dir = tmp_path / "policy"
+        policy_dir.mkdir()
+        for name in ("policy_preprocessor.json", "policy_postprocessor.json"):
+            (policy_dir / name).write_text("{}")
+        factory = types.ModuleType("lerobot.policies.factory")
+        pre = MagicMock(side_effect=lambda obs: {**obs, "observation.state": obs["observation.state"] * 2})
+        post = MagicMock(side_effect=lambda action: action + 1)
+        factory.make_pre_post_processors = MagicMock(return_value=(pre, post))
+        monkeypatch.setitem(sys.modules, "lerobot.policies.factory", factory)
+        out = tmp_path / "out"
+        _mod.run_evaluation(
+            _make_args(dataset_dir=str(tmp_path), output_dir=str(out), policy_path=str(policy_dir), episode_indices=[1])
+        )
+        assert not (out / "ep000_predictions.npz").exists()
+        actual = np.load(out / "ep001_predictions.npz")
+        assert actual["predicted"].tolist() == [[1.0]]
+        assert actual["ground_truth"].tolist() == [[1.0]]
+        assert policy.select_action.call_args.args[0]["observation.state"].tolist() == [[2.0]]
+        pre.assert_called_once()
+        post.assert_called_once()
+
+    def test_explicit_holdout_with_no_rows_raises(self, monkeypatch, tmp_path):
+        fixture = TestSharedFileLayoutIntegration()
+        fixture._write_shared_dataset(tmp_path, [0])
+        fixture._patch_policy(monkeypatch)
+        with pytest.raises(ValueError, match="Requested episode 1"):
+            _mod.run_evaluation(
+                _make_args(dataset_dir=str(tmp_path), output_dir=str(tmp_path / "out"), episode_indices=[1])
+            )
