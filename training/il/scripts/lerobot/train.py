@@ -414,6 +414,10 @@ def run_training(
     source: str = "osmo-lerobot-training",
     num_gpus: int = 1,
     tracking_backend: str | None = None,
+    *,
+    prepared_parameters: dict[str, str] | None = None,
+    run_tags: dict[str, str] | None = None,
+    checkpoint_upload: bool = True,
 ) -> int:
     """Execute lerobot-train and log metrics to MLflow.
 
@@ -423,6 +427,10 @@ def run_training(
         num_gpus: Detected GPU count, logged with the run parameters.
         tracking_backend: Tracking backend name; ``None`` reads ``TRACKING_BACKEND``. With ``none`` the run
             logs nothing and checkpoints stay in ``OUTPUT_DIR``.
+        prepared_parameters: Run parameters to log instead of the ones derived from the environment.
+        run_tags: Extra tags merged over the lineage tags.
+        checkpoint_upload: Register checkpoints with the tracking backend. When ``False``, checkpoints stay in
+            ``OUTPUT_DIR`` for the caller to publish.
 
     Returns:
         Process exit code.
@@ -445,7 +453,7 @@ def run_training(
     training_duration_seconds = 0.0
 
     def upload_checkpoints(run: Any) -> None:
-        if tracking_enabled:
+        if tracking_enabled and checkpoint_upload:
             upload_new_checkpoints(run, output_dir, uploaded_checkpoints, source=source)
 
     # AzureML jobs auto-create an MLflow run and expose its ID in MLFLOW_RUN_ID.
@@ -459,7 +467,7 @@ def run_training(
         if tracking_enabled:
             print(f"[MLflow] Run ID: {run.info.run_id}")
 
-        params = _build_train_params(num_gpus)
+        params = _build_train_params(num_gpus) if prepared_parameters is None else prepared_parameters
         mlflow.log_params(params)
 
         # Lineage tags: dataset -> run -> registered model. These are visible
@@ -499,7 +507,7 @@ def run_training(
             if match:
                 lineage_tags["warm_start.model_name"] = match.group(1)
                 lineage_tags["warm_start.model_version"] = match.group(2)
-        mlflow.set_tags(lineage_tags)
+        mlflow.set_tags(lineage_tags | (run_tags or {}))
 
         print(f"[MLflow] Starting training: {' '.join(cmd)}")
         process = subprocess.Popen(
