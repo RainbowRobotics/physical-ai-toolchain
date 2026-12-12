@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -32,6 +33,46 @@ _BASELINE_NONE = "none"
 # weights comparable, for example a checkpoint and the carrier image built from it.
 _REPLAY_SEED = 0
 _RESULT_FILES = ("eval_results.json", "metrics.json", "failure_cases.jsonl")
+
+
+def _register_evaluated_mlflow_policy(
+    output_dir: Path, name: str, source_uri: str, policy_dir: Path
+) -> tuple[Path, str]:
+    from training.utils.tracking import create_tracking_backend
+
+    if not (policy_dir / "config.json").is_file() or not (policy_dir / "model.safetensors").is_file():
+        raise ValueError("MLflow registration requires the evaluated local LeRobot checkpoint")
+    match = re.fullmatch(r"models:/([^/@]+)/([1-9][0-9]*)", source_uri)
+    if match is None:
+        raise ValueError("MLflow registration requires a numbered source policy URI")
+    source_name, version = match.groups()
+    if name == source_name:
+        uri, disposition = source_uri, "linked"
+    else:
+        backend = create_tracking_backend()
+        registered = backend.register_checkpoint(
+            name=name,
+            local_path=policy_dir,
+            tags={"evaluated_policy_uri": source_uri, "source": "osmo-lerobot-evaluation"},
+        )
+        if registered is None:
+            raise RuntimeError("MLflow registry did not return an evaluated model version")
+        version, uri, disposition = registered.version, registered.uri, "registered"
+    receipt = output_dir / "registered_policy.json"
+    receipt.write_text(
+        json.dumps(
+            {
+                "name": name,
+                "version": version,
+                "uri": uri,
+                "evaluated_policy_uri": source_uri,
+                "disposition": disposition,
+            }
+        )
+        + "\n"
+    )
+    return receipt, uri
+
 
 _TOOLCHAIN_TO_VLA_METRIC = {
     "mse": "action_accuracy_l2",
@@ -569,6 +610,12 @@ def main() -> int:
     output_dir = Path(os.environ.get("OUTPUT_DIR", "/workspace/outputs/eval"))
     job_name = os.environ.get("JOB_NAME", "lerobot-eval")
     mlflow_enable = os.environ.get("MLFLOW_ENABLE", "false") == "true"
+    register_name = os.environ.get("REGISTER_MODEL", "").strip()
+    tracking_backend = os.environ.get("TRACKING_BACKEND", "azureml").lower()
+    register_mlflow = tracking_backend == "mlflow" and register_name not in ("", "none")
+    policy_uri = os.environ.get("POLICY_URI", "").strip()
+    if register_mlflow and (not mlflow_enable or not re.fullmatch(r"models:/[^/@]+/[1-9][0-9]*", policy_uri)):
+        raise ValueError("MLflow registration requires tracking and a numbered source policy URI")
 
     if not policy_repo_id:
         print("[ERROR] POLICY_REPO_ID is required")
@@ -827,6 +874,20 @@ def main() -> int:
             plt.close(fig)
             print("[INFO] Logged aggregate summary plot to MLflow")
 
+        if register_mlflow:
+            try:
+                if len(all_episode_metrics) != eval_episodes or any(
+                    episode.get("rollout_error") for episode in all_episode_metrics
+                ):
+                    raise ValueError("MLflow registration requires a complete replay of all requested episodes")
+                receipt, model_uri = _register_evaluated_mlflow_policy(
+                    output_dir, register_name, policy_uri, Path(policy_repo_id)
+                )
+                mlflow.set_tags({"evaluated_policy_uri": policy_uri, "evaluation_model_uri": model_uri})
+                mlflow.log_artifact(str(receipt))
+            except Exception:
+                mlflow.end_run(status="FAILED")
+                raise
         mlflow.end_run()
         print("[INFO] MLflow run completed with plots and metrics")
 
