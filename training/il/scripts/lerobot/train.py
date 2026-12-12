@@ -69,10 +69,9 @@ _LOG_PATTERN = re.compile(
     r"epch:([\d.]+)\s+"
     r"loss:([\d.]+)\s+"
     r"grdn:([\d.]+)\s+"
-    r"lr:([\d.e+-]+)\s+"
-    r"updt_s:([\d.]+)\s+"
-    r"data_s:([\d.]+)"
+    r"lr:([\d.e+-]+)(?=\s|$)"
 )
+_TIMING_PATTERN = re.compile(r"(?<!\S)(updt_s|data_s):([\d.]+)(?=\s|$)")
 
 _VAL_PATTERN = re.compile(r"val[_/]loss[:\s]+([\d.]+)")
 _CUDA_PEAK_PATTERN = re.compile(
@@ -554,7 +553,9 @@ def run_training(
                     os.killpg(process.pid, signal.SIGTERM)
 
             match = _LOG_PATTERN.search(line)
-            if match:
+            # Timing fields may arrive in a different order across LeRobot releases.
+            timings = dict(_TIMING_PATTERN.findall(line[match.end() :])) if match else {}
+            if match and {"updt_s", "data_s"} <= timings.keys():
                 step = _resolve_log_step(match.group(1), last_logged_step, log_frequency)
                 last_logged_step = step
                 metrics = {
@@ -564,8 +565,8 @@ def run_training(
                     "train/loss": float(match.group(5)),
                     "train/grad_norm": float(match.group(6)),
                     "train/learning_rate": float(match.group(7)),
-                    "train/update_time_s": float(match.group(8)),
-                    "train/data_time_s": float(match.group(9)),
+                    "train/update_time_s": float(timings["updt_s"]),
+                    "train/data_time_s": float(timings["data_s"]),
                 }
 
                 if system_collector and current_time - last_system_check > SYSTEM_METRICS_INTERVAL:
