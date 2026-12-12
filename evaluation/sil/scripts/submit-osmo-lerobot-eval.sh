@@ -88,7 +88,8 @@ MLFLOW TRACKING:
         --experiment-name NAME    MLflow experiment name (default: auto-derived)
 
 MODEL REGISTRATION:
-    -r, --register-model NAME     Model name for Azure ML registration (azureml tracking only)
+    -r, --register-model NAME     Register through Azure ML, or register an evaluated numbered policy
+                                  with MLflow (requires --mlflow-enable and --policy-uri models:/NAME/VERSION)
 
 AZURE CONTEXT:
         --azure-subscription-id ID    Azure subscription ID
@@ -320,8 +321,17 @@ if [[ "$needs_workspace" == "true" ]]; then
   [[ -z "$resource_group" ]] && fatal "Azure resource group required for the model registry, MLflow, or --policy-uri"
   [[ -z "$workspace_name" ]] && fatal "Azure ML workspace name required for the model registry, MLflow, or --policy-uri"
 fi
-[[ -n "$register_model" && "$PROFILE_TRACKING_BACKEND" != "azureml" ]] \
-  && fatal "--register-model registers to Azure ML; it needs TRACKING_BACKEND=azureml"
+if [[ -n "$register_model" ]]; then
+  case "$PROFILE_TRACKING_BACKEND" in
+    mlflow)
+      [[ "$policy_uri" =~ ^models:/[^/@]+/[1-9][0-9]*$ ]] \
+        || fatal "MLflow --register-model needs a numbered --policy-uri models:/NAME/VERSION"
+      [[ "$mlflow_enable" == "true" ]] || fatal "MLflow --register-model requires --mlflow-enable"
+      ;;
+    azureml) ;;
+    *) fatal "--register-model requires an active model registry" ;;
+  esac
+fi
 require_platform_code_storage
 
 if [[ "$config_preview" == "true" ]]; then

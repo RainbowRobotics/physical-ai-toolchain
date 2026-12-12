@@ -3,7 +3,7 @@ sidebar_position: 2
 title: LeRobot ACT Policy Inference
 description: Run a trained ACT policy locally, on OSMO with MLflow plots, or on a UR10E robot via ROS2
 author: Microsoft Robotics-AI Team
-ms.date: 2026-10-15
+ms.date: 2026-12-13
 ms.topic: how-to
 keywords:
   - lerobot
@@ -197,17 +197,17 @@ Numeric metrics are on the **Metrics** tab: per-episode values (`ep0_mse`, `ep0_
 
 ### OSMO Inference Script Parameters
 
-| Parameter           | Default      | Description                                                           |
-|---------------------|--------------|-----------------------------------------------------------------------|
-| `--policy-repo-id`  | (none)       | HuggingFace policy repository; see Policy Sources for the others      |
-| `-p, --policy-type` | `act`        | Policy architecture: `act`, `diffusion`, or `smolvla`                 |
-| `--rename-map`      | (none)       | JSON map from dataset feature keys to the policy's keys               |
-| `--dataset-repo-id` | (none)       | HuggingFace dataset for replay evaluation                             |
-| `--local-dataset`   | (none)       | Dataset folder in the local datasets directory (local profile)        |
-| `--eval-episodes`   | `10`         | Number of episodes to evaluate                                        |
-| `--mlflow-enable`   | `false`      | Log plots and metrics through MLflow to the selected tracking backend |
-| `--experiment-name` | auto-derived | MLflow experiment name                                                |
-| `--register-model`  | (none)       | Register model to AzureML after evaluation (`azureml` backend only)   |
+| Parameter           | Default      | Description                                                                                                                                                                  |
+|---------------------|--------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `--policy-repo-id`  | (none)       | HuggingFace policy repository; see Policy Sources for the others                                                                                                             |
+| `-p, --policy-type` | `act`        | Policy architecture: `act`, `diffusion`, or `smolvla`                                                                                                                        |
+| `--rename-map`      | (none)       | JSON map from dataset feature keys to the policy's keys                                                                                                                      |
+| `--dataset-repo-id` | (none)       | HuggingFace dataset for replay evaluation                                                                                                                                    |
+| `--local-dataset`   | (none)       | Dataset folder in the local datasets directory (local profile)                                                                                                               |
+| `--eval-episodes`   | `10`         | Number of episodes to evaluate                                                                                                                                               |
+| `--mlflow-enable`   | `false`      | Log plots and metrics through MLflow to the selected tracking backend                                                                                                        |
+| `--experiment-name` | auto-derived | MLflow experiment name                                                                                                                                                       |
+| `--register-model`  | (none)       | Register the evaluated model to AzureML (`azureml` backend), or to MLflow from a numbered `--policy-uri models:/NAME/VERSION` (`mlflow` backend, requires `--mlflow-enable`) |
 
 ## 🤖 ROS2 Deployment
 

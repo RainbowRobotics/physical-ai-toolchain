@@ -311,6 +311,38 @@ Describe 'Evaluation policy sources at submission' -Tag 'Unit' -Skip:(-not $scri
         $result.StdErr | Should -Match '--policy-uri needs a tracking backend'
     }
 
+    It 'Registers an evaluated numbered policy with the MLflow backend' {
+        $result = Invoke-SubmitPreview -ScriptPath 'evaluation/sil/scripts/submit-osmo-lerobot-eval.sh' -Arguments @(
+            '--profile', 'local', '--policy-uri', 'models:/so101-act/2', '--local-dataset', 'so101/pick',
+            '--register-model', 'so101-act-evaluated', '--mlflow-enable')
+
+        $result.ExitCode | Should -Be 0 -Because $result.StdErr
+        $result.StdOut | Should -Match 'Policy:\s+models:/so101-act/2'
+    }
+
+    It 'Needs logging and a numbered policy for MLflow registration' {
+        $unlogged = Invoke-SubmitPreview -ScriptPath 'evaluation/sil/scripts/submit-osmo-lerobot-eval.sh' -Arguments @(
+            '--profile', 'local', '--policy-uri', 'models:/so101-act/2', '--local-dataset', 'so101/pick',
+            '--register-model', 'so101-act-evaluated')
+        $aliased = Invoke-SubmitPreview -ScriptPath 'evaluation/sil/scripts/submit-osmo-lerobot-eval.sh' -Arguments @(
+            '--profile', 'local', '--policy-uri', 'models:/so101-act@champion', '--local-dataset', 'so101/pick',
+            '--register-model', 'so101-act-evaluated', '--mlflow-enable')
+
+        $unlogged.ExitCode | Should -Not -Be 0
+        $unlogged.StdErr | Should -Match 'MLflow --register-model requires --mlflow-enable'
+        $aliased.ExitCode | Should -Not -Be 0
+        $aliased.StdErr | Should -Match 'MLflow --register-model needs a numbered --policy-uri'
+    }
+
+    It 'Needs a model registry for registration' {
+        $result = Invoke-SubmitPreview -ScriptPath 'evaluation/sil/scripts/submit-osmo-lerobot-eval.sh' -Arguments @(
+            '--profile', 'local', '--policy-repo-id', 'org/policy', '--policy-revision', ('a' * 40),
+            '--local-dataset', 'so101/pick', '--register-model', 'x') -ExtraEnv @{ TRACKING_BACKEND = 'none' }
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.StdErr | Should -Match '--register-model requires an active model registry'
+    }
+
     Context 'Azure ML registry policy with logging and registration off' {
         BeforeAll {
             $script:PolicyUriArgs = @('--profile', 'local', '--policy-uri', 'models:/so101-act/2', '--local-dataset', 'so101/pick')

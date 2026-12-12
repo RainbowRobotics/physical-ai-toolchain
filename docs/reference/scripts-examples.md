@@ -3,7 +3,7 @@ sidebar_position: 4
 title: Script Examples
 description: Detailed submission examples for OSMO dataset training, LeRobot behavioral cloning, inference evaluation, AzureML training, and end-to-end pipelines.
 author: Microsoft Robotics-AI Team
-ms.date: 2026-10-14
+ms.date: 2026-12-13
 ms.topic: reference
 keywords:
   - examples
@@ -151,15 +151,15 @@ The `evaluation/sil/scripts/submit-osmo-lerobot-eval.sh` script evaluates traine
 
 ### Inference Parameters
 
-| Parameter            | Default            | Description                          |
-|----------------------|--------------------|--------------------------------------|
-| `--policy-repo-id`   | (required)         | HuggingFace policy repository        |
-| `--policy-type`      | `act`              | Policy: `act`, `diffusion`           |
-| `--eval-episodes`    | `10`               | Number of evaluation episodes        |
-| `--register-model`   | (none)             | Model name for Azure ML registration |
-| `--dataset-repo-id`  | (required for Hub) | Dataset for environment replay       |
-| `--policy-revision`  | (required for Hub) | Immutable policy commit SHA          |
-| `--dataset-revision` | (required for Hub) | Immutable dataset commit SHA         |
+| Parameter            | Default            | Description                                                                                              |
+|----------------------|--------------------|----------------------------------------------------------------------------------------------------------|
+| `--policy-repo-id`   | (required)         | HuggingFace policy repository                                                                            |
+| `--policy-type`      | `act`              | Policy: `act`, `diffusion`                                                                               |
+| `--eval-episodes`    | `10`               | Number of evaluation episodes                                                                            |
+| `--register-model`   | (none)             | Model name for Azure ML registration, or MLflow registration of a numbered `models:/NAME/VERSION` policy |
+| `--dataset-repo-id`  | (required for Hub) | Dataset for environment replay                                                                           |
+| `--policy-revision`  | (required for Hub) | Immutable policy commit SHA                                                                              |
+| `--dataset-revision` | (required for Hub) | Immutable dataset commit SHA                                                                             |
 
 ## AzureML LeRobot Training
 

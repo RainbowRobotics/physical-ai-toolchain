@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pyarrow as pa
@@ -17,6 +18,39 @@ if _SPEC is None or _SPEC.loader is None:
     raise RuntimeError(f"Unable to load replay evaluator from {_SCRIPT}")
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
+
+
+@pytest.mark.parametrize("target, version, disposition", [("source", "7", "linked"), ("other", "2", "registered")])
+def test_mlflow_evaluation_links_existing_version_or_registers_explicit_new_name(
+    monkeypatch, tmp_path, target, version, disposition
+):
+    from training.utils import tracking
+
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text("{}")
+    (checkpoint / "model.safetensors").write_bytes(b"evaluated")
+    backend = Mock()
+    backend.register_checkpoint.return_value = tracking.RegisteredCheckpoint("other", "2", "models:/other/2")
+    factory = Mock(return_value=backend)
+    monkeypatch.setattr(tracking, "create_tracking_backend", factory)
+    receipt, uri = _MOD._register_evaluated_mlflow_policy(tmp_path, target, "models:/source/7", checkpoint)
+    assert uri == f"models:/{target}/{version}"
+    assert json.loads(receipt.read_text()) == {
+        "name": target,
+        "version": version,
+        "uri": uri,
+        "evaluated_policy_uri": "models:/source/7",
+        "disposition": disposition,
+    }
+    if target == "source":
+        factory.assert_not_called()
+    else:
+        backend.register_checkpoint.assert_called_once_with(
+            name="other",
+            local_path=checkpoint,
+            tags={"evaluated_policy_uri": "models:/source/7", "source": "osmo-lerobot-evaluation"},
+        )
 
 
 def test_load_task_metadata_from_jsonl(tmp_path: Path) -> None:
