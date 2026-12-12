@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from .device import resolve_device as _resolve_device
 from .hf_revision import resolve_hf_revision
 from .robot_types import (
     NUM_JOINTS,
@@ -30,14 +31,6 @@ from .robot_types import (
 SUPPORTED_POLICY_TYPES = frozenset({"act", "diffusion", "pi0", "pi0_fast", "smolvla"})
 # Language-conditioned policies: observations carry a task, and the processor pipelines tokenize it.
 VLA_POLICY_TYPES = frozenset({"pi0", "pi0_fast", "smolvla"})
-
-
-def _resolve_device(requested: str) -> str:
-    if requested == "cuda" and torch.cuda.is_available():
-        return "cuda"
-    if requested in ("cuda", "mps") and torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
 
 
 @dataclass

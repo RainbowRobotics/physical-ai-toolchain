@@ -44,6 +44,7 @@ _EVALUATION_ROOT = Path(__file__).resolve().parents[2]
 if str(_EVALUATION_ROOT) not in sys.path:
     sys.path.insert(0, str(_EVALUATION_ROOT))
 
+from sil.device import resolve_device  # noqa: E402
 from sil.hf_revision import resolve_hf_revision  # noqa: E402
 
 
@@ -60,14 +61,6 @@ def _safe_throughput(inf_times: np.ndarray | list[float]) -> float:
     if not np.isfinite(mean_latency) or mean_latency <= 0.0:
         return 0.0
     return 1.0 / mean_latency
-
-
-def resolve_device(requested: str) -> str:
-    if requested == "cuda" and torch.cuda.is_available():
-        return "cuda"
-    if requested in ("cuda", "mps") and torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
 
 
 def load_episode_metadata(dataset_dir: str) -> dict[int, dict]:
