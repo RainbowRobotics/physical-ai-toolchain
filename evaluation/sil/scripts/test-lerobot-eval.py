@@ -34,6 +34,7 @@ _EVALUATION_ROOT = Path(__file__).resolve().parents[2]
 if str(_EVALUATION_ROOT) not in sys.path:
     sys.path.insert(0, str(_EVALUATION_ROOT))
 
+from sil.device import resolve_device  # noqa: E402
 from sil.hf_revision import resolve_hf_revision  # noqa: E402
 
 
@@ -76,15 +77,6 @@ def build_observation(state: np.ndarray, image: np.ndarray) -> dict[str, torch.T
         "observation.state": torch.from_numpy(state).float(),
         "observation.images.color": (torch.from_numpy(image).float().permute(2, 0, 1) / 255.0),
     }
-
-
-def resolve_device(requested: str) -> str:
-    """Resolve the best available device."""
-    if requested == "cuda" and torch.cuda.is_available():
-        return "cuda"
-    if requested in ("cuda", "mps") and torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
 
 
 def run_inference_test(args: argparse.Namespace) -> None:
