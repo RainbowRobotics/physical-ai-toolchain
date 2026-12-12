@@ -311,12 +311,19 @@ class _FakePopen:
 
 
 class TestRunTraining:
-    def test_parses_log_lines_and_uploads(self, monkeypatch, fake_mlflow, fake_checkpoints, tmp_path):
+    @pytest.mark.parametrize(
+        "timing_fields",
+        [
+            "updt_s:0.324 data_s:0.011",
+            "data_s:0.011 prep_s:0.003 updt_s:0.324 step_s:0.338",
+        ],
+    )
+    def test_parses_log_lines_and_uploads(self, monkeypatch, fake_mlflow, fake_checkpoints, tmp_path, timing_fields):
         monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
         monkeypatch.setenv("SYSTEM_METRICS", "false")
 
         _FakePopen.lines = [
-            "step:200 smpl:2K ep:4 epch:0.31 loss:6.938 grdn:155.563 lr:1.0e-05 updt_s:0.324 data_s:0.011\n",
+            f"step:200 smpl:2K ep:4 epch:0.31 loss:6.938 grdn:155.563 lr:1.0e-05 {timing_fields}\n",
             "val_loss: 0.45\n",
             "noise line\n",
         ]
@@ -327,7 +334,9 @@ class TestRunTraining:
 
         rc = _MOD.run_training(["lerobot-train"], source="src")
         assert rc == 0
-        fake_mlflow.log_metrics.assert_called()
+        (metrics,), kwargs = fake_mlflow.log_metrics.call_args
+        assert (metrics["train/update_time_s"], metrics["train/data_time_s"]) == (0.324, 0.011)
+        assert kwargs == {"step": 200}
         # Final upload always called
         assert fake_checkpoints.upload_new_checkpoints.called
         fake_mlflow.set_tag.assert_called_with("training_status", "completed")
